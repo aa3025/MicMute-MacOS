@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="MicMute"
 BUNDLE_DIR="$SCRIPT_DIR/${APP_NAME}.app"
 MACOS_DIR="$BUNDLE_DIR/Contents/MacOS"
+MIN_MACOS="13.0"
 
 INSTALL=false
 RUN=false
@@ -26,21 +27,38 @@ for arg in "$@"; do
     esac
 done
 
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+SOURCES=(
+    "$SCRIPT_DIR/Sources/AudioController.swift"
+    "$SCRIPT_DIR/Sources/AppDelegate.swift"
+    "$SCRIPT_DIR/Sources/main.swift"
+)
+
+COMMON_FLAGS=(
+    -O
+    -framework AppKit
+    -framework CoreAudio
+    -framework AudioToolbox
+)
+
 rm -rf "$BUNDLE_DIR"
 mkdir -p "$MACOS_DIR"
 
-echo "Compiling ${APP_NAME}..."
-swiftc \
-    -O \
-    -framework AppKit \
-    -framework CoreAudio \
-    -framework AudioToolbox \
-    "$SCRIPT_DIR/Sources/AudioController.swift" \
-    "$SCRIPT_DIR/Sources/AppDelegate.swift" \
-    "$SCRIPT_DIR/Sources/main.swift" \
-    -o "$MACOS_DIR/$APP_NAME"
+echo "Compiling ${APP_NAME} (arm64, macOS ${MIN_MACOS}+)..."
+swiftc "${COMMON_FLAGS[@]}" -target "arm64-apple-macos${MIN_MACOS}" "${SOURCES[@]}" -o "$TMP_DIR/${APP_NAME}_arm64"
 
-cat > "$BUNDLE_DIR/Contents/Info.plist" <<'EOF'
+echo "Compiling ${APP_NAME} (x86_64, macOS ${MIN_MACOS}+)..."
+swiftc "${COMMON_FLAGS[@]}" -target "x86_64-apple-macos${MIN_MACOS}" "${SOURCES[@]}" -o "$TMP_DIR/${APP_NAME}_x86_64"
+
+echo "Creating Universal binary..."
+lipo -create \
+    "$TMP_DIR/${APP_NAME}_arm64" \
+    "$TMP_DIR/${APP_NAME}_x86_64" \
+    -output "$MACOS_DIR/$APP_NAME"
+
+cat > "$BUNDLE_DIR/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -62,7 +80,7 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" <<'EOF'
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>${MIN_MACOS}</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
@@ -74,7 +92,8 @@ EOF
 echo "Ad-hoc signing ${APP_NAME}.app..."
 codesign --force --deep --sign - "$BUNDLE_DIR"
 
-echo "Built: $BUNDLE_DIR"
+echo "Built Universal app: $BUNDLE_DIR"
+lipo -info "$MACOS_DIR/$APP_NAME"
 
 if $INSTALL; then
     echo "Installing to /Applications/${APP_NAME}.app..."
